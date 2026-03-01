@@ -1,7 +1,7 @@
 # PondRegulations — Skills & Core Mechanics
 
-**Version:** 1.1  
-**Last Updated:** March 1, 2026 (Skills.md Migration from TODO.md - All Features Documented)  
+**Version:** 1.2  
+**Last Updated:** March 1, 2026 (Species-Based Organism System)  
 **Game Type:** Multiplayer WebSocket-based Aquatic Ecosystem Simulation
 
 ---
@@ -11,6 +11,7 @@
 1. [Game Overview](#1-game-overview)
 2. [Architecture Principles](#2-architecture-principles)
 3. [Core Data Models](#3-core-data-models)
+   - 3.1a [Species System](#31a-species-system)
 4. [Game Flow](#4-game-flow)
 5. [Authoritative Consumption Rules](#5-authoritative-consumption-rules)
 6. [Death & Scavenging](#6-death--scavenging)
@@ -139,6 +140,44 @@ class AquaticOrganism:
 **Benthos**
 - Can scavenge dead organisms (no size requirement)
 - Can consume living organisms if larger
+
+### 3.1a Species System
+
+Every `AquaticOrganism` has:
+- `group_belonging` ∈ `{"plankton", "nekton", "benthos"}`
+- `species` ∈ predefined species key for that group
+
+**Species define (immutable, data only):**
+- `size` (float)
+- `speed` (float)
+- `cost_to_reproduce` (float)
+- `sexual` (boolean)
+- `role` (string) — ecological role (display/flavor)
+
+**Energy rules (STRICT):**
+- ✅ ALL organisms spawn with the **SAME** starting energy (`STARTING_ENERGY = 100.0`)
+- ❌ Species MUST NOT affect starting energy
+- ✅ Species DO affect reproduction cost, size, speed, and behavior
+
+**Species immutability:** Species are defined at spawn and never change.
+
+**Data model:**
+
+```python
+@dataclass(frozen=True)
+class Species:
+    key: str
+    display_name: str
+    size: float
+    speed: float
+    cost_to_reproduce: float
+    sexual: bool
+    role: str
+```
+
+**Presets:** 15 species across 3 groups (5 plankton, 5 nekton, 5 benthos). See `app/game/species.py` for full `SPECIES_PRESETS`.
+
+**Helper:** `get_random_species(group: str) -> Species` selects a random species from the group.
 
 ### 3.2 Player
 
@@ -432,7 +471,7 @@ If not met → reproduction intent **discarded**.
    - Same species
    - Same group
    - `controller = None` (Bot)
-   - `energy = cost_to_reproduce * 0.25`
+   - `energy = STARTING_ENERGY` (identical for all organisms)
 3. Parent remains alive
 
 **Implementation:**
@@ -502,8 +541,8 @@ child = AquaticOrganism(
     group_belonging=parent.group_belonging,
     species=parent.species,
     sexual=True,  # If parents are sexual
-    energy=parent.cost_to_reproduce * 0.25,
-    cost_to_reproduce=(parent.cost + mate.cost) / 2,
+    energy=STARTING_ENERGY,  # Same for all organisms
+    cost_to_reproduce=(parent.cost_to_reproduce + mate.cost_to_reproduce) / 2,
     speed=(parent.speed + mate.speed) / 2,
     dx=0.0,
     dy=0.0
@@ -623,15 +662,8 @@ Bot organisms (those with `controller == None`) autonomously generate intents ev
 
 **Energy Awareness:**
 ```python
-# Energy cost thresholds for bot reproduction
-energy_cost = {
-    "plankton": 500,
-    "nekton": 1500,
-    "benthos": 2000
-}
-
-# Bot checks before reproducing
-if organism.energy >= energy_cost[organism.group]:
+# Bot uses species-derived cost_to_reproduce
+if organism.energy >= organism.cost_to_reproduce:
     # Reproduce intent
 else:
     # Fallback to photosynthesize
@@ -1390,33 +1422,21 @@ Example baseline:
 BOTS_PER_GROUP = 15
 ```
 
-All bots start with:
+All bots use species-based stats. Each bot gets a random species from its group; all spawn with identical `STARTING_ENERGY`:
 
 ```python
-organism = AquaticOrganism(
-    controller=None,  # Bot
-    size=random.uniform(10, 30),
-    group_belonging=group_name,
-    species=f"{group_name}_bot",
-    sexual=random.choice([True, False]),
-    energy=100.0,
-    cost_to_reproduce=50.0,
-    speed=random.uniform(1.0, 3.0),
-    dx=0.0,
-    dy=0.0
-)
+from app.game.manager import OrganismManager
 
-# Assign unique ID
-organism.id = room.game_state.next_organism_id
-room.game_state.next_organism_id += 1
-
-# Random position
-organism.x = random.uniform(0, room.game_state.world_width)
-organism.y = random.uniform(0, room.game_state.world_height)
-
-# Add to state
-room.game_state.organisms[organism.id] = organism
-room.game_state.organisms_by_group[group_name].add(organism.id)
+for group_name in ["plankton", "nekton", "benthos"]:
+    for _ in range(BOTS_PER_GROUP):
+        organism = OrganismManager.spawn_organism(
+            game_state=room.game_state,
+            group=group_name,
+            controller=None,  # Bot
+            species=None,  # Random species from group
+        )
+        organism.x = random.uniform(0, room.game_state.world_width)
+        organism.y = random.uniform(0, room.game_state.world_height)
 ```
 
 ---

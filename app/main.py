@@ -491,21 +491,22 @@ def spawn_bot_organisms(room: Room):
 
     Bots are uncontrolled organisms that participate in the ecosystem.
     Uses OrganismManager for consistent organism creation and state management.
+    Each bot gets a random species from its group; species defines size, speed,
+    cost_to_reproduce, sexual. All spawn with identical STARTING_ENERGY.
 
     From Skills.md Section 15.8 Step 4.
     """
     for group_name in ["plankton", "nekton", "benthos"]:
         for _ in range(Room.BOTS_PER_GROUP):
-            # Create bot organism via OrganismManager
+            # Create bot organism via OrganismManager (species=None → random)
             organism = OrganismManager.spawn_organism(
                 game_state=room.game_state,
                 group=group_name,
                 controller=None,  # None = Bot
-                species=f"{group_name}_bot",
+                species=None,  # Random species from group
             )
 
-            # Set random sexual status and position
-            organism.sexual = random.choice([True, False])
+            # Set random position
             organism.x = random.uniform(0, room.game_state.world_width)
             organism.y = random.uniform(0, room.game_state.world_height)
 
@@ -803,11 +804,11 @@ async def bot_ai_loop(room: Room):
                     intent = Intent(
                         type="move",
                         organism_id=organism_id,
-                        organism_group=organism.group,
+                        organism_group=organism.group_belonging,
                         dx=dx,
                         dy=dy,
                     )
-                
+
                 elif intent_type == "consume":
                     # Random target from organisms in vision (simplified: any organism)
                     possible_targets = [
@@ -820,34 +821,32 @@ async def bot_ai_loop(room: Room):
                         intent = Intent(
                             type="consume",
                             organism_id=organism_id,
-                            organism_group=organism.group,
+                            organism_group=organism.group_belonging,
                             target_id=target_id,
-                            target_group=target_org.group,
+                            target_group=target_org.group_belonging,
                         )
                     else:
                         # No targets, try something else
                         intent = Intent(
                             type="photosynthesize",
                             organism_id=organism_id,
-                            organism_group=organism.group,
+                            organism_group=organism.group_belonging,
                         )
-                
+
                 else:  # reproduce
-                    # Only reproduce if energy is sufficient (Plankton: 500, Nekton: 1500, Benthos: 2000)
-                    energy_cost = {"plankton": 500, "nekton": 1500, "benthos": 2000}
-                    cost = energy_cost.get(organism.group, 1000)
-                    if organism.energy >= cost:
+                    # Use species-derived cost_to_reproduce
+                    if organism.energy >= organism.cost_to_reproduce:
                         intent = Intent(
                             type="reproduce",
                             organism_id=organism_id,
-                            organism_group=organism.group,
+                            organism_group=organism.group_belonging,
                         )
                     else:
-                        # Insufficient energy, photosynthesize instead
+                        # Insufficient energy, photosynthesize instead (plankton fallback)
                         intent = Intent(
                             type="photosynthesize",
                             organism_id=organism_id,
-                            organism_group=organism.group,
+                            organism_group=organism.group_belonging,
                         )
                 
                 # Enqueue intent to game engine

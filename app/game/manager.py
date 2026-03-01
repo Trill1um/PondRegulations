@@ -3,6 +3,7 @@ OrganismManager: Handles organism spawning, initialization, and management.
 """
 
 from app.game.organisms import AquaticOrganism, Plankton, Nekton, Benthos
+from app.game.species import Species, get_random_species, STARTING_ENERGY
 from app.game.state import GameState
 
 
@@ -16,10 +17,12 @@ class OrganismManager:
         game_state: GameState,
         group: str,
         controller=None,
-        species: str = None,
+        species: Species | None = None,
     ) -> AquaticOrganism:
         """
         Spawn a new organism of the given group.
+        If species is None, selects a random species from the group.
+        All organisms spawn with identical STARTING_ENERGY.
         """
         org_id = game_state.next_organism_id
         game_state.next_organism_id += 1
@@ -36,16 +39,23 @@ class OrganismManager:
 
         OrgClass = group_map[group]
 
-        # Default species is group name
+        # Resolve species: use provided or random from group
         if species is None:
-            species = group
+            species = get_random_species(group)
 
-        # Spawn with default stats
+        # Spawn with species-derived stats; identical energy for all
         organism = OrgClass(
             organism_id=org_id,
             controller=controller,
-            species=species,
-            sexual=False,  # Start as asexual (can be overridden)
+            group_belonging=group,
+            species=species.key,
+            size=species.size,
+            speed=species.speed,
+            cost_to_reproduce=species.cost_to_reproduce,
+            sexual=species.sexual,
+            energy=STARTING_ENERGY,
+            dx=0.0,
+            dy=0.0,
         )
 
         # Add to game state

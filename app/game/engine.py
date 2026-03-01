@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from typing import Literal, Optional
 
+from app.game.species import STARTING_ENERGY
 from app.game.state import GameState
 
 logger = logging.getLogger("pond.engine")
@@ -264,8 +265,8 @@ class GameEngine:
             controller=None,  # Bot
             size=parent.size,
             species=parent.species,
-            sexual=False,
-            energy=parent.cost_to_reproduce * 0.25,
+            sexual=parent.sexual,
+            energy=STARTING_ENERGY,
             cost_to_reproduce=parent.cost_to_reproduce,
             speed=parent.speed,
             x=parent.x + 10,
@@ -338,7 +339,7 @@ class GameEngine:
                 size=child_size,
                 species=organism.species,
                 sexual=True,
-                energy=organism.cost_to_reproduce * 0.25,
+                energy=STARTING_ENERGY,
                 cost_to_reproduce=child_cost,
                 speed=child_speed,
                 x=organism.x + 10,

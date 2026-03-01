@@ -8,12 +8,27 @@
 - Actively update the status
 - Add new comprehensive TODOS for each gap/bug encountered and new features discussed.
 
-**Last Updated:** March 1, 2026 (Chat Five - LOW Priority Finalizations)
+**Last Updated:** March 1, 2026 (Species-Based Organism System)
 **Status:** MVP Backend ~100% Complete ✅
 
 ---
 
 ## ⚠️ Critical Missing Features
+
+### 0. Species-Based Organism System ✅ COMPLETED (Species Feature)
+
+**Goal:** Introduce predefined species across plankton, nekton, and benthos. Species define size, speed, cost_to_reproduce, sexual, role. Organisms are immutable after spawn.
+
+**Solution Implemented:**
+- ✅ Created `app/game/species.py` with `Species` dataclass (frozen), `SPECIES_PRESETS` (15 species across 3 groups), `get_random_species(group)`, `STARTING_ENERGY`
+- ✅ Updated `OrganismManager.spawn_organism()` to accept `Species | None`, apply species-derived size/speed/cost_to_reproduce/sexual, use `STARTING_ENERGY` for all
+- ✅ Updated `spawn_bot_organisms()` to use random species per organism (species=None → get_random_species)
+- ✅ Updated engine reproduction: offspring spawn with `STARTING_ENERGY` (same for all organisms)
+- ✅ Updated `bot_ai_loop()` to use `organism.cost_to_reproduce` (species-derived) and `organism.group_belonging`
+- ✅ GameEngine remains species-agnostic; AquaticOrganism remains passive data
+- ✅ Documented in Skills.md §3.2 Species System
+
+---
 
 ### 1. Game End Handler ✅ COMPLETED (Chat Two)
 
@@ -81,9 +96,9 @@ Bots are spawned at game start but never take actions:
     - Only enqueues if valid targets exist
     - Fallback: photosynthesize if no targets found
   - **Reproduce Intent (33% chance):** Conditional on energy
-    - Checks energy against cost-to-reproduce: `plankton=500, nekton=1500, benthos=2000`
-    - Only enqueues if `organism.energy >= cost`
-    - Fallback: photosynthesize if insufficient energy
+    - Checks energy against species-derived `organism.cost_to_reproduce`
+    - Only enqueues if `organism.energy >= organism.cost_to_reproduce`
+    - Fallback: photosynthesize if insufficient energy (plankton only)
   - **Energy Cost Checks:** Bots respect same energy thresholds as players
 
 **Frontend Integration Notes:**
