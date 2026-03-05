@@ -10,10 +10,12 @@ import logging
 import random
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StringConstraints
 
 from app.game.state import GameState
@@ -74,6 +76,32 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+# Mount static files for frontend
+frontend_dir = Path(__file__).parent.parent / "frontend"
+if frontend_dir.exists():
+    app.mount("/static", StaticFiles(directory=str(frontend_dir)), name="static")
+    logger.info(f"Mounted static files from {frontend_dir}")
+else:
+    logger.warning(f"Frontend directory not found: {frontend_dir}")
+
+
+# =============================================================================
+# FRONTEND & HEALTH ENDPOINTS
+# =============================================================================
+
+
+@app.get("/")
+async def serve_frontend():
+    """Serve the frontend HTML page."""
+    frontend_path = Path(__file__).parent.parent / "frontend" / "index.html"
+    if frontend_path.exists():
+        return FileResponse(frontend_path)
+    else:
+        return JSONResponse(
+            {"error": "Frontend not found", "message": "The frontend files are not available."},
+            status_code=404
+        )
 
 
 # =============================================================================
@@ -303,9 +331,6 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
             if msg_type == "admin_start":
                 if not room.is_leader(username):
                     # Silently ignore non-leader attempts
-                    logger.debug(
-                        f"Non-leader {username} attempted admin_start in {room_id}"
-                    )
                     continue
 
                 # Start the game sequence
@@ -329,6 +354,12 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
 
                 # Enqueue intent to game engine
                 if player.controlled_organism_id:
+                    if msg_type == "move":
+                        logger.info(
+                            f"MOVE_RX room={room.room_id} user={username} "
+                            f"org={player.controlled_organism_id} "
+                            f"dx={float(msg.get('dx', 0.0)):.2f} dy={float(msg.get('dy', 0.0)):.2f}"
+                        )
                     intent = Intent(
                         type=msg_type,
                         organism_id=player.controlled_organism_id,
@@ -342,7 +373,8 @@ async def websocket_endpoint(websocket: WebSocket, room_id: str):
 
             # Other message types (ignore silently)
             else:
-                logger.debug(f"Unknown message type: {msg_type}")
+                # Unknown message, ignore
+                pass
 
     except WebSocketDisconnect:
         logger.info(f"Player {username} disconnected from room {room_id}")
@@ -506,9 +538,9 @@ def spawn_bot_organisms(room: Room):
                 species=None,  # Random species from group
             )
 
-            # Set random position
-            organism.x = random.uniform(0, room.game_state.world_width)
-            organism.y = random.uniform(0, room.game_state.world_height)
+            # Set random position (keep within bounds to prevent edge clipping)
+            organism.x = random.uniform(0, room.game_state.world_width - 1)
+            organism.y = random.uniform(0, room.game_state.world_height - 1)
 
     logger.info(f"Spawned {Room.BOTS_PER_GROUP * 3} bot organisms in room {room.room_id}")
 
@@ -519,23 +551,34 @@ def assign_players_to_organisms(
     """
     Assign each player to control an organism from their group.
 
+    If organisms don't exist (bots disabled), create them.
     Players are matched with organisms (first available for MVP).
-    TODO: Could randomize organism selection for variety.
 
     From Skills.md Section 15.8 Step 5.
     """
     for group_name, players in group_distribution.items():
-        # Get all organisms in this group
+        # Get all organisms in this group (if any exist)
         org_ids = list(room.game_state.organisms_by_group[group_name])
 
         for i, player in enumerate(players):
+            # If organism exists, assign it
             if i < len(org_ids):
                 org_id = org_ids[i]
                 organism = room.game_state.organisms[org_id]
-
-                # Assign player as controller
                 organism.controller = player
                 player.controlled_organism_id = org_id
+            else:
+                # No organism exists - create one for this player
+                organism = OrganismManager.spawn_organism(
+                    game_state=room.game_state,
+                    group=group_name,
+                    controller=player,  # Assign controller immediately
+                    species=None,  # Random species from group
+                )
+                # Set random position (keep within bounds to prevent edge clipping)
+                organism.x = random.uniform(0, room.game_state.world_width - 1)
+                organism.y = random.uniform(0, room.game_state.world_height - 1)
+                player.controlled_organism_id = organism.id
 
     player_count = sum(len(players) for players in group_distribution.values())
     logger.info(
@@ -576,23 +619,19 @@ async def handle_game_intents(websocket: WebSocket, room: Room, player: Player):
             if msg_type in ["move", "consume", "reproduce", "photosynthesize"]:
                 # Validation: spectating players cannot send intents
                 if not player.controlled_organism_id:
-                    logger.debug(f"Intent dropped: player {player.username} spectating (no organism)")
                     continue
 
                 # Validation: organism must exist and be alive
                 organism = room.game_state.organisms.get(player.controlled_organism_id)
                 if not organism or not organism.alive:
-                    logger.debug(f"Intent dropped: organism {player.controlled_organism_id} dead or missing")
                     continue
 
                 # Validation: organism's group must match player's selected group
                 if organism.group_belonging != player.group_selected:
-                    logger.debug(f"Intent dropped: group mismatch org={organism.group_belonging} player={player.group_selected}")
                     continue
 
                 # Validation: photosynthesize only allowed for plankton
                 if msg_type == "photosynthesize" and organism.group_belonging != "plankton":
-                    logger.debug(f"Intent dropped: non-plankton {organism.group_belonging} tried photosynthesize")
                     continue
 
                 # All validations passed: create and enqueue intent
@@ -614,7 +653,7 @@ async def handle_game_intents(websocket: WebSocket, room: Room, player: Player):
     except WebSocketDisconnect:
         pass
     except Exception as e:
-        logger.error(f"Error in game intent handler: {e}")
+        logger.error(f"Error in game intent handler: {e}", exc_info=True)
 
 
 # =============================================================================
@@ -810,11 +849,28 @@ async def bot_ai_loop(room: Room):
                     )
 
                 elif intent_type == "consume":
-                    # Random target from organisms in vision (simplified: any organism)
-                    possible_targets = [
-                        org_id for org_id in room.game_state.organisms.keys()
-                        if org_id != organism_id and room.game_state.organisms[org_id].alive
-                    ]
+                    # Find nearby organisms we can eat (within range and smaller/equal size)
+                    max_consume_range = 150.0
+                    possible_targets = []
+                    
+                    for target_id, target_org in room.game_state.organisms.items():
+                        if target_id == organism_id or not target_org.alive:
+                            continue
+                        
+                        # Distance check
+                        dx = target_org.x - organism.x
+                        dy = target_org.y - organism.y
+                        distance = (dx * dx + dy * dy) ** 0.5
+                        
+                        if distance > max_consume_range:
+                            continue
+                        
+                        # Size check: can only eat smaller or equal
+                        if target_org.size > organism.size:
+                            continue
+                        
+                        possible_targets.append(target_id)
+                    
                     if possible_targets:
                         target_id = random.choice(possible_targets)
                         target_org = room.game_state.organisms[target_id]
@@ -826,7 +882,7 @@ async def bot_ai_loop(room: Room):
                             target_group=target_org.group_belonging,
                         )
                     else:
-                        # No targets, try something else
+                        # No valid targets, try something else
                         intent = Intent(
                             type="photosynthesize",
                             organism_id=organism_id,
@@ -842,11 +898,15 @@ async def bot_ai_loop(room: Room):
                             organism_group=organism.group_belonging,
                         )
                     else:
-                        # Insufficient energy, photosynthesize instead (plankton fallback)
+                        # Insufficient energy, move instead
+                        dx = random.uniform(-100, 100)
+                        dy = random.uniform(-100, 100)
                         intent = Intent(
-                            type="photosynthesize",
+                            type="move",
                             organism_id=organism_id,
                             organism_group=organism.group_belonging,
+                            dx=dx,
+                            dy=dy,
                         )
                 
                 # Enqueue intent to game engine

@@ -48,6 +48,8 @@ class AquaticOrganism:
 
         # State
         self.alive: bool = True
+        self.last_move_tick: int = -100  # Tracks when last move intent was received
+        self.last_photosynthesize_tick: int = -100  # Tracks when last photosynthesize occurred
 
     def __repr__(self) -> str:
         return (
@@ -69,7 +71,7 @@ class Plankton(AquaticOrganism):
     def __init__(self, organism_id: int, **kwargs):
         kwargs.setdefault("group_belonging", "plankton")
         kwargs.setdefault("size", 5.0)
-        kwargs.setdefault("speed", 2.0)
+        kwargs.setdefault("speed", 8.0)
         kwargs.setdefault("cost_to_reproduce", 30.0)
         super().__init__(organism_id, **kwargs)
 
@@ -83,7 +85,7 @@ class Nekton(AquaticOrganism):
     def __init__(self, organism_id: int, **kwargs):
         kwargs.setdefault("group_belonging", "nekton")
         kwargs.setdefault("size", 25.0)
-        kwargs.setdefault("speed", 10.0)
+        kwargs.setdefault("speed", 20.0)
         kwargs.setdefault("cost_to_reproduce", 75.0)
         super().__init__(organism_id, **kwargs)
 
@@ -98,6 +100,6 @@ class Benthos(AquaticOrganism):
     def __init__(self, organism_id: int, **kwargs):
         kwargs.setdefault("group_belonging", "benthos")
         kwargs.setdefault("size", 15.0)
-        kwargs.setdefault("speed", 3.0)
+        kwargs.setdefault("speed", 10.0)
         kwargs.setdefault("cost_to_reproduce", 60.0)
         super().__init__(organism_id, **kwargs)

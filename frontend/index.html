@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PondRegulations - Aquatic Ecosystem Simulation</title>
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <!-- HOME SCREEN: Create/Join Room -->
+    <div id="home-screen" class="screen active">
+        <div class="container">
+            <h1>🐟 PondRegulations</h1>
+            <p class="subtitle">Multiplayer Aquatic Ecosystem Simulation</p>
+            
+            <div class="card">
+                <h2>Enter Your Name</h2>
+                <input type="text" id="username-input" placeholder="Enter username..." maxlength="50" />
+                <p class="small current-user-line">Current Name: <strong id="home-current-name">-</strong></p>
+                
+                <div class="button-group">
+                    <button id="create-room-btn" class="btn btn-primary">Create New Room</button>
+                    <button id="join-room-btn" class="btn btn-secondary">Join Existing Room</button>
+                </div>
+                
+                <div id="join-room-form" class="hidden">
+                    <input type="text" id="room-code-input" placeholder="Enter 6-character room code..." maxlength="6" />
+                    <button id="join-room-submit-btn" class="btn btn-primary">Join</button>
+                </div>
+                
+                <div id="home-error" class="error hidden"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- LOBBY SCREEN: Waiting for Players -->
+    <div id="lobby-screen" class="screen">
+        <div class="container">
+            <h1>🐟 Lobby</h1>
+            
+            <div class="card">
+                <div class="lobby-header">
+                    <div>
+                        <h2>Room Code: <span id="lobby-room-code" class="highlight">------</span></h2>
+                        <p>Share this code with other players!</p>
+                    </div>
+                    <div class="player-count">
+                        <span id="lobby-player-count">0</span> / 50 players
+                    </div>
+                </div>
+                
+                <div id="lobby-leader-badge" class="badge hidden">👑 You are the leader</div>
+                <div class="you-indicator">You: <strong id="lobby-you-name">-</strong></div>
+                
+                <div class="players-list">
+                    <h3>Players</h3>
+                    <ul id="lobby-players"></ul>
+                </div>
+                
+                <div id="lobby-status" class="status-message"></div>
+                
+                <button id="start-game-btn" class="btn btn-primary btn-large hidden">Start Game (Need 5+ Players)</button>
+                
+                <button id="leave-lobby-btn" class="btn btn-secondary">Leave Lobby</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- GAME SCREEN: Live Gameplay -->
+    <div id="game-screen" class="screen">
+        <div class="container-wide">
+            <div class="game-layout">
+                <!-- Left Panel: Game Info -->
+                <div class="game-sidebar">
+                    <h2>🐟 PondRegulations</h2>
+                    
+                    <div class="card">
+                        <h3>⏱️ Time Remaining</h3>
+                        <div id="game-timer" class="timer">5:00</div>
+                    </div>
+                    
+                    <div class="card">
+                        <h3>🏆 Group Scores</h3>
+                        <div class="scores">
+                            <div class="score-item plankton">
+                                <span>Plankton</span>
+                                <span id="score-plankton">0</span>
+                            </div>
+                            <div class="score-item nekton">
+                                <span>Nekton</span>
+                                <span id="score-nekton">0</span>
+                            </div>
+                            <div class="score-item benthos">
+                                <span>Benthos</span>
+                                <span id="score-benthos">0</span>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="card">
+                        <h3>🎮 Your Organism</h3>
+                        <div id="player-organism-info">
+                            <p><strong>You:</strong> <span id="game-you-name">-</span></p>
+                            <div id="spectating-notice" class="hidden">
+                                <p>⚠️ Spectating</p>
+                                <p class="small">Waiting for respawn...</p>
+                            </div>
+                            <div id="organism-stats" class="hidden">
+                                <p><strong>ID:</strong> <span id="org-id">-</span></p>
+                                <p><strong>Group:</strong> <span id="org-group">-</span></p>
+                                <p><strong>Species:</strong> <span id="org-species">-</span></p>
+                                <p><strong>Energy:</strong> <span id="org-energy">0</span></p>
+                                <p><strong>Position:</strong> (<span id="org-x">0</span>, <span id="org-y">0</span>)</p>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="card">
+                        <h3>🕹️ Controls</h3>
+                        <div id="game-controls">
+                            <button id="move-up-btn" class="btn btn-control">⬆️ Move Up</button>
+                            <button id="move-down-btn" class="btn btn-control">⬇️ Move Down</button>
+                            <button id="move-left-btn" class="btn btn-control">⬅️ Move Left</button>
+                            <button id="move-right-btn" class="btn btn-control">➡️ Move Right</button>
+                            <button id="reproduce-btn" class="btn btn-control">🔄 Reproduce</button>
+                            <button id="photosynthesize-btn" class="btn btn-control hidden">☀️ Photosynthesize</button>
+                            <div class="consume-controls">
+                                <input type="number" id="consume-target-input" placeholder="Target ID" min="1" />
+                                <button id="consume-btn" class="btn btn-control">🍴 Consume</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- Right Panel: Game State -->
+                <div class="game-main">
+                    <div class="card">
+                        <h3>🧊 Pond Board</h3>
+                        <div class="board-meta">
+                            <span>Visual Physics: Inertia + Friction + Repulsion</span>
+                            <span>Your Marker: ◎</span>
+                        </div>
+                        <div class="board-wrap">
+                            <canvas id="pond-canvas" width="900" height="520"></canvas>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <h3>🌊 Organisms (<span id="organism-count">0</span>)</h3>
+                        <div id="organisms-container" class="organisms-list"></div>
+                    </div>
+                    
+                    <div class="card">
+                        <h3>📋 Event Log</h3>
+                        <div id="event-log" class="event-log"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- GAME OVER OVERLAY -->
+    <div id="game-over-overlay" class="overlay hidden">
+        <div class="overlay-content">
+            <h1>🎉 Game Over!</h1>
+            <div id="game-over-message"></div>
+            <div id="final-scores"></div>
+            <p class="small">Returning to lobby...</p>
+        </div>
+    </div>
+
+    <!-- Connection Status -->
+    <div id="connection-status" class="status-bar hidden">
+        <span id="connection-text">Connecting...</span>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

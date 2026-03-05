@@ -67,36 +67,78 @@ class GameEngine:
         Processes intents from queue and mutates game state.
         """
         logger.info("GameEngine started at 20 Hz")
+        tick_count = 0
 
-        while self.running:
-            t0 = time.perf_counter()
+        try:
+            while self.running:
+                tick_count += 1
+                t0 = time.perf_counter()
 
-            # Check if game is over
-            elapsed = time.time() - self.game_state.start_time
-            if elapsed >= self.GAME_DURATION:
-                self.game_state.is_active = False
-                self.running = False
-                logger.info(f"Game over after {elapsed:.1f}s")
-                break
-
-            # Process up to MAX_INTENTS_PER_TICK intents this tick
-            for _ in range(self.MAX_INTENTS_PER_TICK):
-                try:
-                    intent = self.intent_queue.get_nowait()
-                except asyncio.QueueEmpty:
+                # Check if game is over
+                elapsed = time.time() - self.game_state.start_time
+                if elapsed >= self.GAME_DURATION:
+                    self.game_state.is_active = False
+                    self.running = False
+                    logger.info(f"Game over after {elapsed:.1f}s")
                     break
 
-                # Route intent to appropriate handler
-                logger.debug(f"[tick={self.game_state.tick}] intent={intent.type} org={intent.organism_id} target={intent.target_id}")
-                await self._route_intent(intent)
+                # Process up to MAX_INTENTS_PER_TICK intents this tick
+                for _ in range(self.MAX_INTENTS_PER_TICK):
+                    try:
+                        intent = self.intent_queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
 
-            # Increment tick
-            self.game_state.tick += 1
+                    # Route intent to appropriate handler
+                    await self._route_intent(intent)
 
-            # Maintain tick rate
-            elapsed_this_tick = time.perf_counter() - t0
-            sleep_time = max(0, self.TICK_DURATION - elapsed_this_tick)
-            await asyncio.sleep(sleep_time)
+                # Apply physics to all organisms (velocity + friction for ice physics)
+                FRICTION_ACTIVE = 0.85  # Friction when moving (15% drag per tick)
+                FRICTION_IDLE = 0.65   # Higher friction when idle (35% drag per tick)
+                
+                for org_id, organism in self.game_state.organisms.items():
+                    if organism.alive:
+                        # Apply velocity to position
+                        organism.x += organism.dx * organism.speed
+                        organism.y += organism.dy * organism.speed
+                        
+                        # Clamp to world bounds (keep organisms within [0, world_size-1] to prevent edge clipping)
+                        organism.x = max(0.0, min(self.game_state.world_width - 1, organism.x))
+                        organism.y = max(0.0, min(self.game_state.world_height - 1, organism.y))
+                        
+                        # Apply friction: higher when idle (no recent move intent)
+                        ticks_since_move = self.game_state.tick - organism.last_move_tick
+                        friction = FRICTION_IDLE if ticks_since_move > 2 else FRICTION_ACTIVE
+                        
+                        organism.dx *= friction
+                        organism.dy *= friction
+                        
+                        # Stop if velocity is negligible
+                        if organism.dx * organism.dx + organism.dy * organism.dy < 1e-6:
+                            organism.dx = 0.0
+                            organism.dy = 0.0
+
+                # Recalculate group energy totals (sum of all alive organisms)
+                for group in ["plankton", "nekton", "benthos"]:
+                    group_energy = sum(
+                        self.game_state.organisms[org_id].energy
+                        for org_id in self.game_state.organisms_by_group[group]
+                        if org_id in self.game_state.organisms
+                    )
+                    self.game_state.shared_total_energy[group] = group_energy
+
+                # Increment tick
+                self.game_state.tick += 1
+
+                # Maintain tick rate
+                elapsed_this_tick = time.perf_counter() - t0
+                sleep_time = max(0, self.TICK_DURATION - elapsed_this_tick)
+                await asyncio.sleep(sleep_time)
+        except Exception as e:
+            logger.error(f"ENGINE CRASHED: {type(e).__name__}: {e}", exc_info=True)
+            self.running = False
+        finally:
+            logger.info(f"GameEngine stopped after {tick_count} ticks")
 
     async def _route_intent(self, intent: Intent):
         """
@@ -116,12 +158,13 @@ class GameEngine:
 
     async def _handle_move(self, intent: Intent):
         """
-        Handle move intent: update organism velocity and position.
+        Handle move intent: set velocity for ice physics.
+        Position updates happen in the physics loop each tick.
         """
         org = self.game_state.organisms.get(intent.organism_id)
         if not org or not org.alive:
             return
-
+        
         # Normalize input to unit circle
         dx = max(-1.0, min(1.0, intent.dx))
         dy = max(-1.0, min(1.0, intent.dy))
@@ -134,17 +177,10 @@ class GameEngine:
         else:
             dx, dy = 0.0, 0.0
 
-        # Store velocity
+        # Set velocity (ice physics will apply it each tick)
         org.dx = dx
         org.dy = dy
-
-        # Update position
-        org.x += dx * org.speed
-        org.y += dy * org.speed
-
-        # Clamp to world bounds
-        org.x = max(0.0, min(self.game_state.world_width, org.x))
-        org.y = max(0.0, min(self.game_state.world_height, org.y))
+        org.last_move_tick = self.game_state.tick  # Track when this move intent was received
 
     async def _handle_consume(self, intent: Intent):
         """
@@ -168,6 +204,15 @@ class GameEngine:
         if organism.id == target.id:
             return
 
+        # Distance check: must be within range
+        dx = organism.x - target.x
+        dy = organism.y - target.y
+        distance = (dx * dx + dy * dy) ** 0.5
+        max_consume_range = 150.0
+        
+        if distance > max_consume_range:
+            return  # Too far away
+
         # Size rule for living targets
         if not target_is_dead and organism.size <= target.size:
             return
@@ -185,18 +230,12 @@ class GameEngine:
         energy_taken = min(energy_taken, target.energy)
 
         # Apply transfer
-        target.energy -= energy_taken
+        target.energy = max(0.0, target.energy - energy_taken)
         organism.energy += energy_taken
-
-        # Update group shared energy (scoring)
-        self.game_state.shared_total_energy[organism.group_belonging] += energy_taken
 
         # Track energy gained for leaderboard (post-game stats)
         if organism.controller:
             organism.controller.total_energy_gained += energy_taken
-        
-        # Log consume event
-        logger.info(f"[tick={self.game_state.tick}] consume org={intent.organism_id} target={intent.target_id} energy={energy_taken:.1f}")
 
         # Handle target death
         if target.energy <= 0:
@@ -209,10 +248,7 @@ class GameEngine:
 
                 # Handle player reassignment if the dead organism had a controller
                 if target.controller:
-                    logger.info(f"[tick={self.game_state.tick}] death org={target.id} group={target.group_belonging} player={target.controller.username} killer={intent.organism_id}")
                     await self._handle_player_organism_death(target)
-                else:
-                    logger.info(f"[tick={self.game_state.tick}] death org={target.id} group={target.group_belonging} killer={intent.organism_id}")
 
                 # Move organism to dead_organisms
                 target.controller = None
@@ -233,7 +269,6 @@ class GameEngine:
         # Check energy requirement
         if organism.energy < organism.cost_to_reproduce:
             return
-
         if not organism.sexual:
             # Asexual reproduction
             await self._asexual_reproduce(organism)
@@ -245,7 +280,7 @@ class GameEngine:
         """
         Asexual reproduction: immediate creation of offspring.
         """
-        parent.energy -= parent.cost_to_reproduce
+        parent.energy = max(0.0, parent.energy - parent.cost_to_reproduce)
 
         # Create child
         from app.game.organisms import Plankton, Nekton, Benthos
@@ -269,8 +304,8 @@ class GameEngine:
             energy=STARTING_ENERGY,
             cost_to_reproduce=parent.cost_to_reproduce,
             speed=parent.speed,
-            x=parent.x + 10,
-            y=parent.y + 10,
+            x=min(parent.x + 10, self.game_state.world_width - 1),
+            y=min(parent.y + 10, self.game_state.world_height - 1),
         )
 
         self.game_state.organisms[child_id] = child
@@ -282,9 +317,6 @@ class GameEngine:
             child.controller = waiting_player
             waiting_player.controlled_organism_id = child_id
             # Player is now back in control
-        
-        # Log asexual reproduction
-        logger.info(f"[tick={self.game_state.tick}] reproduction parent={parent.id} child={child_id} mode=asexual group={parent.group_belonging}")
 
     async def _sexual_reproduce(self, organism):
         """
@@ -313,8 +345,8 @@ class GameEngine:
 
         if mate:
             # Match found
-            organism.energy -= organism.cost_to_reproduce
-            mate.energy -= mate.cost_to_reproduce
+            organism.energy = max(0.0, organism.energy - organism.cost_to_reproduce)
+            mate.energy = max(0.0, mate.energy - mate.cost_to_reproduce)
 
             # Create child
             from app.game.organisms import Plankton, Nekton, Benthos
@@ -342,8 +374,8 @@ class GameEngine:
                 energy=STARTING_ENERGY,
                 cost_to_reproduce=child_cost,
                 speed=child_speed,
-                x=organism.x + 10,
-                y=organism.y + 10,
+                x=min(organism.x + 10, self.game_state.world_width - 1),
+                y=min(organism.y + 10, self.game_state.world_height - 1),
             )
 
             self.game_state.organisms[child_id] = child
@@ -357,11 +389,10 @@ class GameEngine:
                 # Player is now back in control via newborn offspring
 
             # Remove both from queue
-            queue.remove(organism.id)
-            queue.remove(mate.id)
-            
-            # Log sexual reproduction
-            logger.info(f"[tick={self.game_state.tick}] reproduction parent1={organism.id} parent2={mate.id} child={child_id} mode=sexual group={organism.group_belonging}")
+            if organism.id in queue:
+                queue.remove(organism.id)
+            if mate.id in queue:
+                queue.remove(mate.id)
         else:
             # No match: add to queue
             if organism.id not in queue:
@@ -409,12 +440,18 @@ class GameEngine:
         if organism.group_belonging != "plankton":
             return
 
-        # Generate energy (15% of cost_to_reproduce per tick)
-        energy_gain = organism.cost_to_reproduce * 0.15
-        organism.energy += energy_gain
+        # Cooldown check: can only photosynthesize every 60 ticks (3 seconds at 20 Hz)
+        PHOTOSYNTHESIZE_COOLDOWN = 60
+        ticks_since_last = self.game_state.tick - organism.last_photosynthesize_tick
+        if ticks_since_last < PHOTOSYNTHESIZE_COOLDOWN:
+            return  # Still on cooldown
 
-        # Update group shared energy (scoring)
-        self.game_state.shared_total_energy[organism.group_belonging] += energy_gain
+        # Update cooldown tracker
+        organism.last_photosynthesize_tick = self.game_state.tick
+
+        # Generate energy (small fixed amount to prevent spam)
+        energy_gain = 2.0  # Fixed 2.0 energy per photosynthesize (3 second cooldown)
+        organism.energy += energy_gain
 
         # Track energy gained for leaderboard (post-game stats)
         if organism.controller:
